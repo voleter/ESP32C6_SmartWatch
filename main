@@ -1,0 +1,144 @@
+#include <Arduino.h>
+#include "PINS_ESP32-C6-LCD-1_47.h"
+#include <WiFi.h>
+#include <NTPClient.h>
+#include <WiFiUdp.h>
+#include <HTTPClient.h>
+
+#define GFX_BRIGHTNESS 200
+
+// Define the gfx object as a pointer.
+Arduino_GFX *gfx = nullptr;
+
+// NTP Client setup
+WiFiUDP ntpUDP;
+NTPClient timeClient(ntpUDP, "pool.ntp.org", 10800);
+const char* daysOfWeek[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+
+// Weather API configuration
+const char* openWeatherMapApiKey = "YOUR_API_KEY"; // REPLACE WITH YOUR API KEY
+const char* city = "Riyadh";
+const char* countryCode = "sa";
+
+float temperature = 0.0;
+String weatherDescription = "";
+long lastWeatherUpdate = 0;
+const long weatherUpdateInterval = 30 * 60 * 1000;
+
+void fetchWeatherData() {
+  if (WiFi.status() == WL_CONNECTED) {
+    HTTPClient http;
+    String url = "http://api.openweathermap.org/data/2.5/weather?q=" + String(city) + "," + String(countryCode) + "&appid=" + String(openWeatherMapApiKey) + "&units=metric";
+    
+    http.begin(url);
+    int httpCode = http.GET();
+
+    if (httpCode > 0) {
+      if (httpCode == HTTP_CODE_OK) {
+        String payload = http.getString();
+        int tempIndex = payload.indexOf("temp");
+        int descIndex = payload.indexOf("description");
+
+        if (tempIndex != -1 && descIndex != -1) {
+          String tempString = payload.substring(tempIndex + 6, payload.indexOf(",", tempIndex));
+          temperature = tempString.toFloat();
+          int startDesc = payload.indexOf("description\":\"") + 14;
+          int endDesc = payload.indexOf("\"", startDesc);
+          weatherDescription = payload.substring(startDesc, endDesc);
+        }
+      }
+    }
+    http.end();
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  DEV_DEVICE_INIT();
+
+  if (!gfx->begin()) {
+    Serial.println("Display init failed!");
+    ledcWrite(GFX_BL, 0); 
+    while (true);
+  }
+
+  gfx->setRotation(1);
+  gfx->fillScreen(RGB565_BLACK);
+
+  ledcAttachChannel(GFX_BL, 1000, 8, 1);
+  ledcWrite(GFX_BL, GFX_BRIGHTNESS);
+
+  WiFi.begin("stc_wifi_0574_5G", "uwaxhhp7ikv");
+  Serial.print("Connecting to WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected.");
+  timeClient.begin();
+  timeClient.update();
+  fetchWeatherData();
+  lastWeatherUpdate = millis();
+}
+
+void loop() {
+  timeClient.update();
+  
+  if (millis() - lastWeatherUpdate > weatherUpdateInterval) {
+    fetchWeatherData();
+    lastWeatherUpdate = millis();
+  }
+
+  int seconds = timeClient.getSeconds();
+  int minutes = timeClient.getMinutes();
+  int hours24 = timeClient.getHours();
+  int day = timeClient.getDay();
+
+  int hours12 = hours24 % 12;
+  if (hours12 == 0) {
+    hours12 = 12;
+  }
+  String ampm = (hours24 >= 12) ? "PM" : "AM";
+
+  gfx->fillScreen(RGB565_BLACK);
+
+  // Display current time
+  gfx->setTextSize(3);
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setCursor(5, 5); 
+  gfx->printf("%02d:%02d:%02d %s", hours12, minutes, seconds, ampm.c_str());
+
+  // Display the current day
+  gfx->setTextSize(2);
+  gfx->setTextColor(RGB565_CYAN);
+  gfx->setCursor(5, 40); 
+  gfx->print(daysOfWeek[day]);
+
+  // Display weather info in a separate area
+  gfx->setTextSize(2);
+  gfx->setTextColor(RGB565_GREEN);
+  gfx->setCursor(5, 80); 
+  gfx->printf("Temp: %.1f C", temperature);
+  
+  // Display weather description with a check
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setCursor(5, 105); 
+  if (weatherDescription.length() > 0) {
+    gfx->print(weatherDescription);
+  } else {
+    gfx->print("Weather N/A");
+  }
+
+  // Simple timer at the bottom
+  unsigned long timerMillis = millis();
+  int timerSeconds = (timerMillis / 1000) % 60;
+  int timerMinutes = (timerMillis / 60000) % 60;
+  int timerHours = (timerMillis / 3600000) % 24;
+
+  gfx->setTextSize(2);
+  gfx->setTextColor(RGB565_YELLOW);
+  gfx->setCursor(5, 130); 
+  gfx->printf("Timer: %02d:%02d:%02d", timerHours, timerMinutes, timerSeconds);
+  
+  delay(1000);
+}
